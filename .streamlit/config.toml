@@ -1,0 +1,30 @@
+# Theme for the Education Savings Portfolio app (Revolut-like: white, near-black text, one olive accent).
+[theme]
+base = "light"
+primaryColor = "#66762A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F4F0"
+textColor = "#1C1C1A"
+linkColor = "#66762A"
+linkUnderline = false
+font = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap, sans-serif"
+headingFont = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap, sans-serif"
+headingFontWeights = [800, 700, 700, 600, 600, 600]
+baseFontSize = 15
+baseRadius = "0.75rem"
+buttonRadius = "0.75rem"
+borderColor = "#E4E4DF"
+showWidgetBorder = true
+showSidebarBorder = false
+greenColor = "#16A34A"
+redColor = "#DC2626"
+
+[theme.sidebar]
+backgroundColor = "#F5F5F1"
+secondaryBackgroundColor = "#FFFFFF"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
