@@ -1,0 +1,30 @@
+{
+  "engine_version": "1.0.0",
+  "engine_hash": "43b0c66896a96a40",
+  "data_fingerprint": "f2ab96d0938569e2",
+  "data_source": "live",
+  "metrics": {
+    "Child 1": {
+      "ann_mean": 0.063747,
+      "vol": 0.059,
+      "sharpe": 1.018545,
+      "alpha": 0.009734,
+      "beta": 0.668603,
+      "ir": -0.392467,
+      "max_dd": -0.098263,
+      "surplus_eur": 5084.523969,
+      "n_full": 3.0
+    },
+    "Child 2": {
+      "ann_mean": 0.065581,
+      "vol": 0.066818,
+      "sharpe": 0.891772,
+      "alpha": 0.001258,
+      "beta": 0.778282,
+      "ir": -0.453137,
+      "max_dd": -0.120972,
+      "surplus_eur": 14874.760426,
+      "n_full": 3.0
+    }
+  }
+}
