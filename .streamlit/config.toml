@@ -1,11 +1,11 @@
-# Theme for the Education Savings Portfolio app (Revolut-like: white, near-black text, one olive accent).
+# Theme for the Education Savings Portfolio app: black page, violet accent, blue for the funding ratio.
 [theme]
-base = "light"
-primaryColor = "#66762A"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F4F0"
-textColor = "#1C1C1A"
-linkColor = "#66762A"
+base = "dark"
+primaryColor = "#8B72FF"
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#141623"
+textColor = "#F3F4F8"
+linkColor = "#A996FF"
 linkUnderline = false
 font = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap, sans-serif"
 headingFont = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap, sans-serif"
@@ -13,15 +13,15 @@ headingFontWeights = [800, 700, 700, 600, 600, 600]
 baseFontSize = 15
 baseRadius = "0.75rem"
 buttonRadius = "0.75rem"
-borderColor = "#E4E4DF"
+borderColor = "#262A3D"
 showWidgetBorder = true
-showSidebarBorder = false
-greenColor = "#16A34A"
-redColor = "#DC2626"
+showSidebarBorder = true
+greenColor = "#3DD68C"
+redColor = "#FF6B6B"
 
 [theme.sidebar]
-backgroundColor = "#F5F5F1"
-secondaryBackgroundColor = "#FFFFFF"
+backgroundColor = "#0A0B12"
+secondaryBackgroundColor = "#151724"
 
 [client]
 toolbarMode = "minimal"
