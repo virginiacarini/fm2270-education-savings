@@ -1,32 +1,31 @@
 # Education Savings Portfolio for Parents
 
-A Streamlit app for parents in the euro area who save a fixed amount for each child's university. Each child has a separate portfolio that invests in three euro-listed UCITS ETFs and follows a glide path: it holds mostly shares while university is far away, then moves into bonds and finally into cash as the first instalment approaches. The app shows how the plan would have done in real markets from 2010 to October 2026 and, for plans that run past October 2026, what could happen next in 5,000 hypothetical scenarios.
+A Streamlit app for parents in the euro area who save a fixed amount for each child's university. Each child has a separate portfolio that invests in three euro-listed UCITS ETFs and follows a glide path: it holds mostly shares while university is far away, then moves into bonds and finally into cash as the first instalment approaches. The app shows how the plan would have done in real markets from 2010 to October 2026 and, for plans that run past October 2026, what could happen next in 5,000 hypothetical scenarios. It also finds the contribution that pays for university with the chosen confidence, for a goal the parents set or for the estimated cost of an Italian degree.
 
 Group project for 2270 Financial Modeling, Nova SBE (group AH, 2026).
 
 - **App:** https://fm2270-education-savings.streamlit.app
 - **Source code:** https://github.com/virginiacarini/fm2270-education-savings
 
-![The app: one tab per child, with the payout schedule, the allocation changes, charts and statistics](assets/screenshot.png)
+![The app: the inputs in the sidebar and, for each child, the contribution needed and the chance of paying every instalment](assets/screenshot.png)
 
 ## What the app shows
 
-**Inputs (sidebar).** Start year of saving (2010 to 2026), contribution frequency (monthly, quarterly or annual), risk level (Cautious, Balanced or Ambitious, each with a one-line description) and one to four children. For each child: age in the start year, university start age (17 to 20), the total goal in start-year euros and the contribution. Trading costs (0.10% of each trade), the January rebalancing and the three instalments are fixed and explained on the page.
+**Inputs (sidebar).** The question: *Find my contribution* (the parents set the goal and how sure they want to be of reaching it, and the app finds the contribution) or *Test my contribution* (they set the contribution, and the app shows the chance of reaching the goal). Start year of saving (2010 to 2026), contribution frequency (monthly, quarterly or annual), risk level (Cautious, Balanced or Ambitious, each with a one-line description), glide path (static, or dynamic: at a January rebalancing, once the funding ratio reaches a threshold between 100% and 150%, 110% unless changed, the portfolio moves to its final, safest mix and keeps it) and one to four children. For each child: age in the start year, university start age (17 to 20), the goal (an amount in start-year euros, or the estimated cost of the degree at a public or private university, living at home or away from home), the years of study (3 to 5, one instalment each September) and, when testing, the contribution. Trading costs (0.10% of each trade) and the January rebalancing are fixed and explained on the page.
 
 **One tab per child**, in this order:
 - a bar showing which part of the plan uses real market data (up to October 2026) and which part comes from scenarios;
+- the contribution needed for 50%, 80%, 90% or 95% of the scenarios, with a curve of the chance of paying every instalment for each contribution (when testing a contribution: its chance of paying every instalment);
 - a strip with the time left to the first instalment and the amount still missing, measured at the last month with data;
-- four cards: wealth at the first instalment, instalments paid in full (or the chance of paying all three), the contribution needed and whether the goal is reached;
+- four cards: wealth at the first instalment, instalments paid in full (or the chance of paying them all), the funding ratio and whether the goal is reached;
 - the payout schedule, with a green or red mark for each instalment already paid;
-- the allocation changes at every January rebalancing, with the planned glide-path change separated from market drift;
-- charts: growth of the strategy against the three benchmarks, the investment mix (a donut of the current target mix and the target and actual weights over time) and the Monte Carlo fan chart, always labelled as hypothetical scenarios;
-- three tables (return, risk, comparison with the 60/40 benchmark), each followed by a plain-English explanation.
+- windows that open and close, each with its key number in the title: the university costs; the funding ratio (the portfolio's value divided by the instalments still due, at today's prices); for plans that run past October 2026, the risk of missing an instalment in three economic states (expansion, recession, high inflation) and four what-if cases; the allocation changes at every January rebalancing, with the planned glide-path change separated from market drift; growth of the strategy against the three benchmarks; the investment mix (a donut of the current target mix and the target and actual weights over time); the Monte Carlo fan chart, always labelled as hypothetical scenarios; and three tables (return, risk, comparison with the 60/40 benchmark), each followed by a plain-English explanation.
 
 **Family tab.** Totals across the children, from `engine.family_totals`.
 
 **Below the tabs.** The price history of the three ETFs, how the strategy works, what each statistic means, the limitations, two CSV downloads and a reproducibility check.
 
-The default inputs are the flagship case of the notebook and the prospectus: two children aged 6 and 4 in 2010, Balanced, EUR 200 a month each, a goal of EUR 30,000 each in 2010 euros, university at 18. With them the app shows, for Child 1, a compound return of 6.4% a year, volatility 5.9%, Sharpe ratio 1.02, alpha 1.0%, beta 0.67, information ratio −0.39, maximum drawdown −9.8%, all three instalments paid and EUR 5,085 left over, and a contribution needed of EUR 178 a month; for Child 2, 6.5% a year, EUR 14,875 left over and EUR 149 a month.
+The default inputs are the flagship case of the notebook and the prospectus: two children aged 6 and 4 in 2010, Balanced, a goal of EUR 30,000 each in 2010 euros, university at 18, three years of study. The app opens on *Find my contribution* at 80%: Child 1 needs EUR 200 a month, the flagship's contribution, and Child 2 EUR 166. With EUR 200 a month each (*Test my contribution*), the app shows, for Child 1, a compound return of 6.4% a year, volatility 5.9%, Sharpe ratio 1.02, alpha 1.0%, beta 0.67, information ratio −0.39, maximum drawdown −9.8%, all three instalments paid and EUR 5,085 left over, and EUR 178 a month with hindsight; for Child 2, 6.5% a year, EUR 14,875 left over and EUR 149 a month with hindsight.
 
 ## Run it on your computer
 
@@ -45,9 +44,9 @@ The app opens at http://localhost:8501. The first load downloads the data (about
 
 ## How app.py, engine.py and the notebook fit together
 
-- **`engine.py` holds all the financial logic:** data download, glide path, contributions, rebalancing, costs, instalments, the allocation-change messages, performance statistics, the contribution needed, the Monte Carlo simulation and the tests. It never imports Streamlit.
+- **`engine.py` holds all the financial logic:** data download, glide path, contributions, rebalancing, costs, instalments, the allocation-change messages, performance statistics, the contribution needed, the Monte Carlo simulation, the university cost estimates, the funding ratio, the dynamic option, the economic states and what-if cases, and the tests. It never imports Streamlit.
 - **The notebook** (`FM2270_Group_AH_Education_Savings.ipynb`, submitted with the prospectus) writes the identical `engine.py` piece by piece with `%%writefile`, runs it on live data and saves every number of the prospectus. It also writes the two files in `data/`.
-- **`app.py`** imports `engine.py` and adds only the inputs, the caching, the formatting and the charts. It calls the same engine functions as the notebook (`project_child`, `summary_table`, `allocation_log`, `status_at`, `monte_carlo`, `mc_fan`, `family_totals`, `reproducibility_metrics`), with the same settings, so the two always agree.
+- **`app.py`** imports `engine.py` and adds only the inputs, the caching, the formatting and the charts. It calls the same engine functions as the notebook (`project_child`, `summary_table`, `allocation_log`, `status_at`, `monte_carlo`, `mc_fan`, `family_totals`, `reproducibility_metrics`, `annual_cost`, `contribution_for`, `success_curve`, `fr_fan`, `state_table`, `what_if`), with the same settings, so the two always agree.
 
 ## Reproducibility check
 

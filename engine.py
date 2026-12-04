@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 
 # Sample period, set explicitly as the brief requires.
 START = "2010-01-01"   # first monthly return: January 2010 (first price: 31 Dec 2009)
@@ -309,6 +309,11 @@ RULES = {
     "threshold": "Annual + 5 pp drift threshold",
     "contrib_only": "Contributions only (no selling)",
 }
+# Dynamic glide path (an option, not the main strategy): at a January rebalancing before the first
+# instalment, once the funding ratio reaches LOCK_FR the portfolio moves to its end allocation for good.
+LOCK_FR = 1.10
+RULE_NAMES = {**RULES, "dynamic": "Dynamic glide path (end allocation once the funding ratio reaches the lock-in level)"}
+YEARS_OF_STUDY = 3     # annual instalments per child: one per year of study (3 = Italian laurea triennale)
 
 
 def glide_weights(tau_years, profile: str = "Balanced") -> np.ndarray:
@@ -329,17 +334,18 @@ def glide_weights(tau_years, profile: str = "Balanced") -> np.ndarray:
 
 @dataclasses.dataclass
 class Plan:
-    """The calendar of one child's portfolio: month-ends from t0 to the third instalment."""
+    """The calendar of one child's portfolio: month-ends from t0 to the last instalment."""
     dates: pd.DatetimeIndex
     contrib_mask: np.ndarray   # True on contribution dates
-    inst_no: np.ndarray        # 1, 2 or 3 on instalment dates, else 0
+    inst_no: np.ndarray        # 1, 2, ..., n_inst on instalment dates, else 0
     rebal: np.ndarray          # True on January month-ends after t0
     tau_m: np.ndarray          # months from each date to the first instalment
     targets: np.ndarray        # (T+1, 3) target weights in force at each date
-    goal: float                # total goal in start-year euros (three equal real instalments)
+    goal: float                # total goal in start-year euros (n_inst equal real instalments)
     contribution: float        # gross amount paid in on each contribution date
     frequency: str
     profile: str
+    n_inst: int = YEARS_OF_STUDY   # annual instalments, one per year of study (three by default)
 
     @property
     def T(self) -> int:
@@ -369,21 +375,25 @@ class Plan:
 
 
 def make_plan(t0, t1, goal: float = 30_000.0, contribution: float = 200.0, frequency: str = "monthly",
-              profile: str = "Balanced") -> Plan:
+              profile: str = "Balanced", n_inst: int = YEARS_OF_STUDY) -> Plan:
     """Calendar for a portfolio saving from month-end t0 with its first instalment at month-end t1.
 
     Contributions: at t0, then at every month-end (monthly), at the end of March, June,
     September and December (quarterly) or at the end of December (annual), stopping before t1.
-    Instalments at t1, t1 + 12 months and t1 + 24 months. Targets change only in January.
+    n_inst annual instalments at t1, t1 + 12 months, ... (three by default: t1, t1 + 12 and
+    t1 + 24 months). Targets change only in January.
     """
     if frequency not in FREQUENCIES:
         raise ValueError(f"frequency must be one of {FREQUENCIES}")
     if profile not in PROFILES:
         raise ValueError(f"profile must be one of {list(PROFILES)}")
+    n_inst = int(n_inst)
+    if not 1 <= n_inst <= 6:
+        raise ValueError("the number of annual instalments (years of study) must be between 1 and 6")
     m0, m1 = _mnum(month_end(t0)), _mnum(month_end(t1))
     if m1 <= m0:
         raise ValueError("the first instalment must come after the start of saving")
-    mn = np.arange(m0, m1 + 25)
+    mn = np.arange(m0, m1 + 12 * (n_inst - 1) + 1)
     dates = pd.DatetimeIndex([_from_mnum(m) for m in mn])
     month = mn % 12 + 1
     if frequency == "monthly":
@@ -395,7 +405,7 @@ def make_plan(t0, t1, goal: float = 30_000.0, contribution: float = 200.0, frequ
     mask[0] = True
     mask &= mn < m1
     inst_no = np.zeros(len(mn), dtype=int)
-    for j in (1, 2, 3):
+    for j in range(1, n_inst + 1):
         inst_no[m1 - m0 + 12 * (j - 1)] = j
     rebal = month == REBALANCE_MONTH
     rebal[0] = False
@@ -407,12 +417,14 @@ def make_plan(t0, t1, goal: float = 30_000.0, contribution: float = 200.0, frequ
             current = glide_weights(tau_m[k] / 12.0, profile)
         targets[k] = current
     return Plan(dates=dates, contrib_mask=mask, inst_no=inst_no, rebal=rebal, tau_m=tau_m, targets=targets,
-                goal=float(goal), contribution=float(contribution), frequency=frequency, profile=profile)
+                goal=float(goal), contribution=float(contribution), frequency=frequency, profile=profile,
+                n_inst=n_inst)
 
 
 @dataclasses.dataclass
 class Child:
-    """One child's inputs. 'age' is the age the child reaches during the start year."""
+    """One child's inputs. 'age' is the age the child reaches during the start year; 'years' is the
+    number of years of study, i.e. of annual instalments (three by default)."""
     name: str = "Child"
     age: int = 6
     uni_age: int = 18
@@ -420,18 +432,20 @@ class Child:
     contribution: float = 200.0
     frequency: str = "monthly"
     profile: str = "Balanced"
+    years: int = YEARS_OF_STUDY
 
 
 def child_plan(child: Child, start_year: int) -> Plan:
     """Saving starts on 1 January of the start year (first contribution at the 31 December close).
-    Instalments are paid at the end of September in the years the child turns U, U+1 and U+2."""
+    Instalments are paid at the end of September in the years the child turns U, U+1, ...
+    (one per year of study: U, U+1 and U+2 by default)."""
     if child.age > child.uni_age:
         raise ValueError(f"{child.name}: age {child.age} is above the university start age {child.uni_age}")
     t0 = pd.Timestamp(year=int(start_year) - 1, month=12, day=31)
     y1 = int(start_year) + int(child.uni_age) - int(child.age)
     t1 = month_end(pd.Timestamp(year=y1, month=INSTALMENT_MONTH, day=1))
     return make_plan(t0, t1, goal=child.goal, contribution=child.contribution, frequency=child.frequency,
-                     profile=child.profile)
+                     profile=child.profile, n_inst=child.years)
 
 
 FLAGSHIP_START = 2010
@@ -446,10 +460,36 @@ def flagship_children() -> list:
 
 
 def instalments_due(plan: Plan, hicp_lag) -> np.ndarray:
-    """Instalment due at each date: goal / 3 x HICP(t-1) / HICP(t0-1); zero on other dates."""
+    """Instalment due at each date: goal / N x HICP(t-1) / HICP(t0-1), with N = plan.n_inst (3 by
+    default); zero on other dates. In a what-if, hicp_lag can be a university-cost index instead
+    (see cost_index)."""
     hl = np.asarray(hicp_lag, dtype=float)
-    due = plan.goal / 3.0 * hl / hl[..., :1]
+    due = plan.goal / plan.n_inst * hl / hl[..., :1]
     return np.where(plan.inst_no > 0, due, 0.0)
+
+
+def cost_index(plan: Plan, hicp_lag, premium: float = 0.0, from_k: int = 0) -> np.ndarray:
+    """What-if index of university costs: the lagged HICP up to date index from_k, then growing
+    `premium` a year faster than it (x (1 + premium) ^ (months after from_k / 12))."""
+    hl = np.asarray(hicp_lag, dtype=float)
+    if not premium:
+        return hl
+    return hl * (1.0 + premium) ** (np.maximum(np.arange(plan.T + 1) - from_k, 0) / 12.0)
+
+
+def required_capital(plan: Plan, hicp_lag) -> np.ndarray:
+    """Required capital at each date: the instalments not yet paid, valued at that date's prices
+    (each one goal / N x HICP(t-1) / HICP(t0-1), the same lagged index as the instalments). Future
+    contributions and returns are not counted, so before university it is more than wealth."""
+    hl = np.asarray(hicp_lag, dtype=float)
+    remaining = plan.n_inst - np.cumsum(plan.inst_no > 0)
+    return plan.goal / plan.n_inst * remaining * hl / hl[..., :1]
+
+
+def funding_ratio(V, required) -> np.ndarray:
+    """Funding ratio = portfolio value / required capital (NaN once nothing is still due)."""
+    V, req = np.asarray(V, float), np.asarray(required, float)
+    return np.divide(V, req, out=np.full(np.broadcast(V, req).shape, np.nan), where=req > 1e-9)
 
 
 def horizon_text(months: int) -> str:
@@ -473,6 +513,14 @@ def change_message(date, tau_m: int, w_old, w_pre, w_new) -> str:
     head += (", " + ", ".join(extra) if extra else "") + f" ({horizon_text(tau_m)})."
     action = "rebalanced to the new target" if moved.any() else "rebalanced back to target"
     return f"{head} Market drift had moved equity to {ep:.1f}%; {action}."
+
+
+def lock_message(date, tau_m: int, fr: float, lock_fr: float, w_pre, w_new) -> str:
+    """Message for the January in which the dynamic option locks in the end allocation."""
+    return (f"{pd.Timestamp(date):%b %Y}: funding ratio {100 * fr:.0f}% reached the {100 * lock_fr:.0f}% lock-in level "
+            f"({horizon_text(tau_m)}), so the money already saved covers what is still due at today's prices. "
+            f"Dynamic option: moved to the end allocation ({100 * w_new[0]:.1f}% equity, {100 * w_new[2]:.1f}% cash) "
+            f"for good. Market drift had moved equity to {100 * w_pre[0]:.1f}%.")
 
 
 # ==== NOTEBOOK SECTION 4: BACKTEST ====
@@ -502,11 +550,11 @@ class Run:
     """Result of one portfolio on P return paths. Per-date detail is kept when P <= 50."""
     plan: Plan
     V: np.ndarray            # (P, T+1) value after all operations at each date
-    inst_due: np.ndarray     # (P, 3)
-    inst_paid: np.ndarray    # (P, 3)
-    inst_short: np.ndarray   # (P, 3)
-    v_inst: np.ndarray       # (P, 3) value just before each instalment is paid
-    surplus: np.ndarray      # (P,) net value left after the third instalment
+    inst_due: np.ndarray     # (P, N), N = plan.n_inst (3 by default)
+    inst_paid: np.ndarray    # (P, N)
+    inst_short: np.ndarray   # (P, N)
+    v_inst: np.ndarray       # (P, N) value just before each instalment is paid
+    surplus: np.ndarray      # (P,) net value left after the last instalment
     cost_total: np.ndarray   # (P,)
     rebal_total: np.ndarray  # (P,) traded value in rebalancing trades
     targets: np.ndarray
@@ -521,6 +569,7 @@ class Run:
     w_end: np.ndarray | None = None         # (P, T+1, n) weights after trading
     twr: np.ndarray | None = None           # (P, T) time-weighted monthly returns
     log: list = dataclasses.field(default_factory=list)
+    locked_at: np.ndarray | None = None     # (P,) dynamic option: date index of the lock-in, -1 if never
 
     @property
     def n_full(self) -> np.ndarray:
@@ -528,11 +577,11 @@ class Run:
 
     @property
     def fully_funded(self) -> np.ndarray:
-        return self.n_full == 3
+        return self.n_full == self.inst_short.shape[1]
 
 
 def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annual",
-             threshold: float = 0.05) -> Run:
+             threshold: float = 0.05, hicp_lag=None, lock_fr: float = LOCK_FR) -> Run:
     """Run one portfolio rule through a plan on P return paths at once.
 
     R: (T, n) or (P, T, n) monthly returns; R[:, k-1] is the return from date k-1 to date k.
@@ -545,14 +594,19 @@ def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annu
          at any month-end when a weight is more than 5 pp from target; rule 'contrib_only'
          never sells);
       3. on an instalment date, assets are sold pro rata to pay the instalment net of costs;
-         if they are not enough, everything is paid and the shortfall recorded; the third
+         if they are not enough, everything is paid and the shortfall recorded; the last
          instalment liquidates the portfolio and the rest is the surplus;
       4. on a contribution date the contribution is invested at the target weights (rule
          'contrib_only': in the assets furthest below target, in proportion to the gap).
     The weights after these steps earn the next month's returns.
+
+    Rule 'dynamic' (an option, not the main strategy; needs hicp_lag): at each January before the
+    first instalment the funding ratio (value before trading / required_capital) is checked; once
+    it reaches lock_fr, that path's target becomes the end allocation (E_end in equity, the rest
+    in cash) for good. Otherwise it follows the static glide path, so it never holds more risk.
     """
-    if rule not in RULES:
-        raise ValueError(f"rule must be one of {list(RULES)}")
+    if rule not in RULE_NAMES:
+        raise ValueError(f"rule must be one of {list(RULE_NAMES)}")
     R = np.asarray(R, dtype=float)
     if R.ndim == 2:
         R = R[None]
@@ -565,9 +619,20 @@ def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annu
     due = np.broadcast_to(np.asarray(due, dtype=float), (P, T + 1))
     contrib = plan.contrib
     detail = P <= 50
+    N = plan.n_inst
+    dynamic = rule == "dynamic"
+    if dynamic:
+        if targets is not None or hicp_lag is None or n != 3:
+            raise ValueError("the dynamic rule applies to the strategy's glide path and needs hicp_lag")
+        req = np.broadcast_to(required_capital(plan, hicp_lag), (P, T + 1))
+        end_w = glide_weights(0.0, plan.profile)
+        cur = np.tile(tg[0], (P, 1))            # target in force on each path
+        locked = np.zeros(P, dtype=bool)
+        locked_at = np.full(P, -1)
+        tg_path0 = np.empty((T + 1, n))
     h = np.zeros((P, n))
     V = np.zeros((P, T + 1))
-    inst_due, inst_paid, inst_short, v_inst = (np.zeros((P, 3)) for _ in range(4))
+    inst_due, inst_paid, inst_short, v_inst = (np.zeros((P, N)) for _ in range(4))
     surplus, cost_total, rebal_total = np.zeros(P), np.zeros(P), np.zeros(P)
     if detail:
         cost, traded, rebal_traded, gains, pout = (np.zeros((P, T + 1)) for _ in range(5))
@@ -589,25 +654,44 @@ def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annu
             do |= np.abs(_weights(h) - tg[k]).max(1) > threshold
         do &= val > 1e-12
         r_k = np.zeros(P)
+        if dynamic and plan.rebal[k]:
+            w_old_k = cur.copy()
+            newly = np.zeros(P, dtype=bool)
+            fr = np.divide(val, req[:, k], out=np.zeros(P), where=req[:, k] > 1e-9)
+            if plan.tau_m[k] > 0:
+                newly = ~locked & (fr >= lock_fr)
+                locked |= newly
+                locked_at[newly] = k
+            cur = np.where(locked[:, None], end_w, tg[k])
         if do.any():
-            h_new, cst, trd = _rebalance(h[do], tg[k], tc)
+            h_new, cst, trd = _rebalance(h[do], cur[do] if dynamic else tg[k], tc)
             h[do] = h_new
             c_k[do] += cst
             trd_k[do] += trd
             r_k[do] = trd
             rebal_total += r_k
         if plan.rebal[k] and P == 1 and n == 3:
-            log.append({"date": plan.dates[k], "tau_m": int(plan.tau_m[k]), "w_old": tg[k - 1].copy(),
-                        "w_pre": w_pre[0, k].copy(), "w_new": tg[k].copy(), "traded": float(r_k[0]),
-                        "cost": float(c_k[0]),
-                        "message": change_message(plan.dates[k], plan.tau_m[k], tg[k - 1], w_pre[0, k], tg[k])})
+            if dynamic:
+                msg = (lock_message(plan.dates[k], plan.tau_m[k], fr[0], lock_fr, w_pre[0, k], cur[0]) if newly[0]
+                       else change_message(plan.dates[k], plan.tau_m[k], w_old_k[0], w_pre[0, k], cur[0]))
+                log.append({"date": plan.dates[k], "tau_m": int(plan.tau_m[k]), "w_old": w_old_k[0].copy(),
+                            "w_pre": w_pre[0, k].copy(), "w_new": cur[0].copy(), "traded": float(r_k[0]),
+                            "cost": float(c_k[0]), "message": msg, "funding_ratio": float(fr[0]),
+                            "locked": bool(newly[0])})
+            else:
+                log.append({"date": plan.dates[k], "tau_m": int(plan.tau_m[k]), "w_old": tg[k - 1].copy(),
+                            "w_pre": w_pre[0, k].copy(), "w_new": tg[k].copy(), "traded": float(r_k[0]),
+                            "cost": float(c_k[0]),
+                            "message": change_message(plan.dates[k], plan.tau_m[k], tg[k - 1], w_pre[0, k], tg[k])})
+        if dynamic:
+            tg_path0[k] = cur[0]
         # 3. instalments
         j = int(plan.inst_no[k])
         if j:
             inst = due[:, k]
             val = h.sum(1)
             v_inst[:, j - 1] = val
-            if j < 3:
+            if j < N:
                 need = inst / (1.0 - tc)
                 full = need <= val
                 sold = np.where(full, need, val)
@@ -633,7 +717,7 @@ def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annu
                 pos = np.maximum(gap, 0.0)
                 alloc = pos / pos.sum(1, keepdims=True)
             else:
-                alloc = tg[k]
+                alloc = cur if dynamic else tg[k]
             h = h + net * alloc
             c_k += contrib[k] - net
             trd_k += net
@@ -643,7 +727,8 @@ def simulate(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annu
             cost[:, k], traded[:, k], rebal_traded[:, k], pout[:, k] = c_k, trd_k, r_k, out_k
             w_end[:, k] = _weights(h)
     run = Run(plan=plan, V=V, inst_due=inst_due, inst_paid=inst_paid, inst_short=inst_short, v_inst=v_inst,
-              surplus=surplus, cost_total=cost_total, rebal_total=rebal_total, targets=tg, tc=tc, rule=rule, log=log)
+              surplus=surplus, cost_total=cost_total, rebal_total=rebal_total, targets=tg_path0 if dynamic else tg,
+              tc=tc, rule=rule, log=log, locked_at=locked_at if dynamic else None)
     if detail:
         den = V[:, :-1]
         ok = den > 1e-9
@@ -674,16 +759,19 @@ PORTFOLIOS = {
 }
 
 
-def run_portfolios(plan: Plan, R, sav, due, tc: float = TC, rule: str = "annual") -> dict:
+def run_portfolios(plan: Plan, R, sav, due, tc: float = TC, rule: str = "annual", hicp_lag=None,
+                   lock_fr: float = LOCK_FR) -> dict:
+    """The strategy (with its rule) and the three benchmarks (always annual rebalancing)."""
     return {
-        "Strategy": simulate(plan, R, due, tc=tc, rule=rule),
+        "Strategy": simulate(plan, R, due, tc=tc, rule=rule, hicp_lag=hicp_lag, lock_fr=lock_fr),
         "B1": simulate(plan, R, due, targets=B1_WEIGHTS, tc=tc),
         "B2": simulate(plan, sav, due, targets=(1.0,), tc=0.0),
         "B3": simulate(plan, R, due, targets=plan.targets[0], tc=tc),
     }
 
 
-def backtest_plan(data: MarketData, plan: Plan, tc: float = TC, rule: str = "annual", name: str = "") -> Backtest:
+def backtest_plan(data: MarketData, plan: Plan, tc: float = TC, rule: str = "annual", name: str = "",
+                  lock_fr: float = LOCK_FR) -> Backtest:
     """Historical backtest of a plan that lies entirely inside the data."""
     m = data.monthly.reindex(plan.dates)
     if m[RET_COLS].iloc[1:].isna().any().any():
@@ -692,12 +780,13 @@ def backtest_plan(data: MarketData, plan: Plan, tc: float = TC, rule: str = "ann
     sav = m[["r_sav"]].to_numpy()[1:]
     hl = m["hicp_lag"].to_numpy()
     due = instalments_due(plan, hl)
-    return Backtest(plan=plan, runs=run_portfolios(plan, R, sav, due, tc, rule), rf=m["rf"].to_numpy(),
-                    infl=m["infl"].to_numpy(), hicp=m["hicp"].to_numpy(), hicp_lag=hl, name=name)
+    return Backtest(plan=plan, runs=run_portfolios(plan, R, sav, due, tc, rule, hl, lock_fr),
+                    rf=m["rf"].to_numpy(), infl=m["infl"].to_numpy(), hicp=m["hicp"].to_numpy(), hicp_lag=hl, name=name)
 
 
-def backtest_child(data: MarketData, child: Child, start_year: int, tc: float = TC, rule: str = "annual") -> Backtest:
-    return backtest_plan(data, child_plan(child, start_year), tc, rule, name=child.name)
+def backtest_child(data: MarketData, child: Child, start_year: int, tc: float = TC, rule: str = "annual",
+                   lock_fr: float = LOCK_FR) -> Backtest:
+    return backtest_plan(data, child_plan(child, start_year), tc, rule, name=child.name, lock_fr=lock_fr)
 
 
 def allocation_log(bt: Backtest) -> pd.DataFrame:
@@ -710,7 +799,8 @@ def allocation_log(bt: Backtest) -> pd.DataFrame:
                      **{f"pre_{a}": e["w_pre"][i] for i, a in enumerate(ASSETS)},
                      **{f"new_{a}": e["w_new"][i] for i, a in enumerate(ASSETS)},
                      "glide_equity": glide[0], "drift_equity": drift[0],
-                     "traded": e["traded"], "cost": e["cost"], "message": e["message"]})
+                     "traded": e["traded"], "cost": e["cost"], "message": e["message"],
+                     **({"funding_ratio": e["funding_ratio"], "locked": e["locked"]} if "locked" in e else {})})
     return pd.DataFrame(rows)
 
 
@@ -862,8 +952,8 @@ def client_outcome(bt: Backtest, name: str = "Strategy") -> dict:
         "surplus": surplus,
         "net": surplus - float(short.sum()),
         "shortfall_real": float((short * defl[i]).sum()),
-        "surplus_real": surplus * float(defl[i[2]]),
-        "net_real": surplus * float(defl[i[2]]) - float((short * defl[i]).sum()),
+        "surplus_real": surplus * float(defl[i[-1]]),
+        "net_real": surplus * float(defl[i[-1]]) - float((short * defl[i]).sum()),
         "wealth_t1": float(run.v_inst[0, 0]),
         "wealth_t1_real": float(run.v_inst[0, 0] * defl[i[0]]),
         "irr": irr_annual(flows),
@@ -906,20 +996,26 @@ def risk_by_phase(bt: Backtest, name: str = "Strategy") -> pd.DataFrame:
 
 
 def contribution_needed(plan: Plan, R, due, targets=None, tc: float = TC, rule: str = "annual") -> np.ndarray:
-    """Contribution per date that exactly funds the three instalments, on each path.
+    """Contribution per date that exactly funds all the instalments (three by default), on each path.
 
     Every cost is proportional to traded value, so wealth is proportional to the contribution
     level: with W1 = c x G (the value at the first instalment of 1 euro per contribution date),
     the instalments are paid in full exactly when W1 >= PV, the instalments discounted with the
-    path's own growth after t1 and grossed up for selling costs. Hence c* = PV / G.
+    path's own growth after t1 and grossed up for selling costs. Hence c* = PV / G, and a path
+    pays everything exactly when c >= c*. Not defined for the dynamic option, whose lock-in date
+    depends on the contribution (so wealth is no longer proportional to it).
     """
+    if rule == "dynamic":
+        raise ValueError("the contribution needed is defined for the static rules only")
     unit = dataclasses.replace(plan, contribution=1.0)
     due = np.atleast_2d(np.asarray(due, float))
     r0 = simulate(unit, R, np.zeros_like(due), targets=targets, tc=tc, rule=rule)
     g = r0.v_inst
     i = plan.inst_idx
-    pv = (due[:, i[0]] + due[:, i[1]] * g[:, 0] / g[:, 1] + due[:, i[2]] * g[:, 0] / g[:, 2]) / (1.0 - tc)
-    return pv / g[:, 0]
+    pv = due[:, i[0]]
+    for j in range(1, len(i)):
+        pv = pv + due[:, i[j]] * g[:, 0] / g[:, j]
+    return pv / (1.0 - tc) / g[:, 0]
 
 
 def reproducibility_metrics(data: MarketData) -> dict:
@@ -983,10 +1079,20 @@ def equity_scale(data: MarketData, equity_cagr: float) -> float:
 
 
 def scenario_paths(data: MarketData, plan: Plan, as_of=None, n_paths: int = MC_PATHS, seed: int = MC_SEED,
-                   equity_cagr: float | None = None) -> Paths:
+                   equity_cagr: float | None = None, state: str | None = None, state_window: int | None = None,
+                   crash=None) -> Paths:
     """Return paths for a plan: months up to `as_of` (default: the end of the data) come from
     history, later months from a stationary bootstrap of the historical months. Each path draws
-    the same months for equity, bonds, cash, inflation, the savings rate and the risk-free rate."""
+    the same months for equity, bonds, cash, inflation, the savings rate and the risk-free rate.
+
+    The draws for the months up to the third instalment do not depend on the number of
+    instalments (later months use seed + 2), so plans that differ only in the years of study
+    share their paths. Economic-state scenarios (Section 6C): with `state`, the simulated months
+    are drawn only from the historical months of that state (see economic_states), all of them
+    or, with `state_window`, only the last `state_window` months up to the first instalment (the
+    other months stay exactly as in the plain bootstrap). `crash` = (date, fall) is a what-if:
+    equity loses `fall` (e.g. 0.30) in that simulated month on every path, on top of the month's
+    drawn return."""
     as_of = data.dates[-1] if as_of is None else month_end(as_of)
     if plan.t0 > as_of or plan.t0 < data.dates[0]:
         raise ValueError("the plan must start inside the data, on or before the simulation date")
@@ -997,12 +1103,30 @@ def scenario_paths(data: MarketData, plan: Plan, as_of=None, n_paths: int = MC_P
     pool_R = pool[RET_COLS].to_numpy().copy()
     if equity_cagr is not None:
         pool_R[:, 0] = (1.0 + pool_R[:, 0]) * equity_scale(data, equity_cagr) - 1.0
-    idx = stationary_bootstrap_indices(len(pool), n_paths, T - n_hist, seed=seed)
+    n_sim = T - n_hist
+    base = max(n_sim - 12 * (plan.n_inst - YEARS_OF_STUDY), 0)
+    idx = stationary_bootstrap_indices(len(pool), n_paths, base, seed=seed)[:, :n_sim]
+    if n_sim > base:
+        idx = np.concatenate([idx, stationary_bootstrap_indices(len(pool), n_paths, n_sim - base, seed=seed + 2)], axis=1)
+    if state is not None:
+        members = np.flatnonzero(economic_states(data).to_numpy() == state)
+        if not len(members):
+            raise ValueError(f"no historical month is in the state '{state}'")
+        tau_sim = plan.tau_m[n_hist + 1:]
+        window = np.ones(n_sim, dtype=bool) if state_window is None else (tau_sim >= 0) & (tau_sim < state_window)
+        if window.any():
+            sub = stationary_bootstrap_indices(len(members), n_paths, int(window.sum()), seed=seed + 1)
+            idx[:, window] = members[sub]
 
     def stack(h, sim):
         return np.concatenate([np.broadcast_to(h, (n_paths,) + h.shape), sim], axis=1)
 
     R = stack(hist[RET_COLS].to_numpy(), pool_R[idx])
+    if crash is not None:
+        k = int(plan.dates.get_loc(month_end(crash[0])))
+        if k <= n_hist:
+            raise ValueError("the crash month must come after the end of the data")
+        R[:, k - 1, 0] = (1.0 + R[:, k - 1, 0]) * (1.0 - float(crash[1])) - 1.0
     sav = stack(hist[["r_sav"]].to_numpy(), pool[["r_sav"]].to_numpy()[idx])
     rf = stack(hist["rf"].to_numpy(), pool["rf"].to_numpy()[idx])
     infl = stack(hist["infl"].to_numpy(), pool["infl"].to_numpy()[idx])
@@ -1019,29 +1143,44 @@ def scenario_paths(data: MarketData, plan: Plan, as_of=None, n_paths: int = MC_P
 
 
 def monte_carlo(data: MarketData, plan: Plan, as_of=None, n_paths: int = MC_PATHS, seed: int = MC_SEED,
-                equity_cagr: float | None = None, portfolios=("Strategy",)) -> dict:
-    """Simulate a plan on bootstrap paths with the same engine as the backtest."""
-    paths = scenario_paths(data, plan, as_of, n_paths, seed, equity_cagr)
-    due = instalments_due(plan, paths.hicp_lag)
+                equity_cagr: float | None = None, portfolios=("Strategy",), rule: str = "annual",
+                lock_fr: float = LOCK_FR, premium: float = 0.0, state: str | None = None,
+                state_window: int | None = None, crash=None, cstar: bool = True) -> dict:
+    """Simulate a plan on bootstrap paths with the same engine as the backtest.
+
+    `rule` applies to the strategy only (benchmarks always rebalance annually). The contribution
+    needed (c*) always refers to the main, static glide path, also when rule = 'dynamic'.
+    `premium` (university costs growing that much faster than the HICP each year after as_of),
+    `state`, `state_window` and `crash` are the what-if and economic-state options."""
+    paths = scenario_paths(data, plan, as_of, n_paths, seed, equity_cagr, state, state_window, crash)
+    cost = cost_index(plan, paths.hicp_lag, premium, paths.n_hist)
+    due = instalments_due(plan, cost)
     spec = {"Strategy": (paths.R, None, TC), "B1": (paths.R, B1_WEIGHTS, TC),
             "B2": (paths.sav, (1.0,), 0.0), "B3": (paths.R, plan.targets[0], TC)}
-    out = {"plan": plan, "paths": paths, "due": due, "runs": {}, "cstar": {}, "summary": {}}
+    out = {"plan": plan, "paths": paths, "cost": cost, "due": due, "runs": {}, "cstar": {}, "summary": {}}
     for name in portfolios:
         R, targets, tc = spec[name]
-        run = simulate(plan, R, due, targets=targets, tc=tc)
-        cstar = contribution_needed(plan, R, due, targets=targets, tc=tc)
-        out["runs"][name], out["cstar"][name] = run, cstar
-        out["summary"][name] = mc_summary(plan, run, paths, cstar)
+        if name == "Strategy" and rule != "annual":
+            run = simulate(plan, R, due, tc=tc, rule=rule, hicp_lag=cost, lock_fr=lock_fr)
+        else:
+            run = simulate(plan, R, due, targets=targets, tc=tc)
+        cs = contribution_needed(plan, R, due, targets=targets, tc=tc) if cstar else None
+        out["runs"][name], out["cstar"][name] = run, cs
+        out["summary"][name] = mc_summary(plan, run, paths, cs, cost)
     return out
 
 
-def mc_summary(plan: Plan, run: Run, paths: Paths, cstar=None) -> dict:
-    """Probabilities and percentiles across paths; real amounts in start-year euros."""
+def mc_summary(plan: Plan, run: Run, paths: Paths, cstar=None, cost=None) -> dict:
+    """Probabilities and percentiles across paths; real amounts in start-year euros.
+
+    Also the funding ratio at the first instalment (wealth just before it / all the instalments
+    at that date's prices; `cost` is the index of university costs, by default the lagged HICP)
+    and, for the dynamic option, the share of paths that locked in."""
     i = plan.inst_idx
     defl = paths.hicp_lag[:, :1] / paths.hicp_lag
     w1_real = run.v_inst[:, 0] * defl[:, i[0]]
     short_real = (run.inst_short * defl[:, i]).sum(1)
-    net_real = run.surplus * defl[:, i[2]] - short_real
+    net_real = run.surplus * defl[:, i[-1]] - short_real
     full = run.fully_funded
     s = {"paths": int(len(full)), "p_full": float(full.mean()), "p_short": float(1.0 - full.mean()),
          "exp_short_real": float(short_real[~full].mean()) if (~full).any() else 0.0}
@@ -1050,12 +1189,31 @@ def mc_summary(plan: Plan, run: Run, paths: Paths, cstar=None) -> dict:
         s[f"net_real_p{q}"] = float(np.percentile(net_real, q))
     if cstar is not None:
         s["c_p50"], s["c_p80"] = float(np.percentile(cstar, 50)), float(np.percentile(cstar, 80))
+        for q in (90, 95):
+            s[f"c_p{q}"] = float(np.percentile(cstar, q))
+    c = paths.hicp_lag if cost is None else np.asarray(cost, float)
+    fr1 = run.v_inst[:, 0] / (plan.goal * c[:, i[0]] / c[:, 0])
+    for q in (10, 50, 90):
+        s[f"fr1_p{q}"] = float(np.percentile(fr1, q))
+    s["p_fr1_ge1"] = float((fr1 >= 1.0).mean())
+    if run.locked_at is not None:
+        lk = run.locked_at >= 0
+        s["p_locked"] = float(lk.mean())
+        s["lock_months_before_p50"] = float(np.median(plan.tau_m[run.locked_at[lk]])) if lk.any() else None
     return s
 
 
 def mc_fan(run: Run, paths: Paths, qs=(10, 50, 90)) -> np.ndarray:
     """Percentiles of wealth in start-year euros at each date, shape (len(qs), T+1)."""
     return np.percentile(run.V * (paths.hicp_lag[:, :1] / paths.hicp_lag), qs, axis=0)
+
+
+def fr_fan(run: Run, paths: Paths, cost=None, qs=(10, 50, 90)) -> np.ndarray:
+    """Percentiles of the funding ratio at each date before the first instalment, (len(qs), t1)."""
+    plan = run.plan
+    i0 = int(plan.inst_idx[0])
+    req = required_capital(plan, paths.hicp_lag if cost is None else cost)
+    return np.percentile(funding_ratio(run.V[:, :i0], req[:, :i0]), qs, axis=0)
 
 
 def percentile_of(sample, value) -> float:
@@ -1083,32 +1241,35 @@ def sri_table(data: MarketData) -> pd.DataFrame:
 
 
 def project_child(data: MarketData, child: Child, start_year: int, n_paths: int = MC_PATHS,
-                  seed: int = MC_SEED) -> dict:
+                  seed: int = MC_SEED, rule: str = "annual", lock_fr: float = LOCK_FR) -> dict:
     """What the app shows for one child: the historical backtest up to the end of the data and,
-    if the plan runs beyond it, a simulation that starts from the portfolio actually held then."""
+    if the plan runs beyond it, a simulation that starts from the portfolio actually held then.
+    rule = 'dynamic' switches on the dynamic glide-path option (the contribution needed stays
+    the one of the main, static glide path)."""
     plan = child_plan(child, start_year)
     end = data.dates[-1]
     if plan.dates[-1] <= end:
-        bt = backtest_plan(data, plan, name=child.name)
+        bt = backtest_plan(data, plan, rule=rule, name=child.name, lock_fr=lock_fr)
         R = data.monthly.reindex(plan.dates)[RET_COLS].to_numpy()[1:]
         cstar = float(contribution_needed(plan, R, instalments_due(plan, bt.hicp_lag))[0])
         return {"plan": plan, "historical": bt, "mc": None, "cstar_hist": cstar, "n_hist": plan.T}
     n_hist = int((plan.dates[1:] <= end).sum())
-    hist = backtest_plan(data, plan.truncate(n_hist), name=child.name) if n_hist >= 2 else None
-    mc = monte_carlo(data, plan, as_of=end, n_paths=n_paths, seed=seed)
+    hist = backtest_plan(data, plan.truncate(n_hist), rule=rule, name=child.name, lock_fr=lock_fr) if n_hist >= 2 else None
+    mc = monte_carlo(data, plan, as_of=end, n_paths=n_paths, seed=seed, rule=rule, lock_fr=lock_fr)
     return {"plan": plan, "historical": hist, "mc": mc, "cstar_hist": None, "n_hist": n_hist}
 
 
 def status_at(data: MarketData, plan: Plan, run: Run) -> dict:
-    """The app's two indicators at the last date with data: time to the first instalment and the
-    amount still to go (instalments not yet paid, at today's prices with the lagged HICP, minus
-    current wealth; future returns and contributions are ignored)."""
+    """The app's indicators at the last date with data: time to the first instalment, the amount
+    still to go (instalments not yet paid, at today's prices with the lagged HICP, minus current
+    wealth; future returns and contributions are ignored) and the funding ratio (current wealth /
+    those instalments, i.e. the share of what is still due that is already saved)."""
     asof = min(data.dates[-1], plan.dates[-1])
     k = int(plan.dates.get_loc(asof))
     factor = float(data.hicp.loc[asof - MONTH] / data.hicp.loc[plan.t0 - MONTH])
     remaining = int((plan.inst_idx > k).sum())
     wealth = float(run.V[0, k])
-    due_now = plan.goal / 3.0 * remaining * factor
+    due_now = plan.goal / plan.n_inst * remaining * factor
     months = int(plan.tau_m[k])
     if months > 0:
         y, m = divmod(months, 12)
@@ -1118,7 +1279,8 @@ def status_at(data: MarketData, plan: Plan, run: Run) -> dict:
         left = "instalments under way" if remaining else "all instalments paid"
     return {"as_of": asof, "months_to_first": months, "time_left": left, "wealth": wealth,
             "remaining_instalments": remaining, "remaining_due_today": due_now,
-            "still_to_go": max(0.0, due_now - wealth)}
+            "still_to_go": max(0.0, due_now - wealth),
+            "funding_ratio": wealth / due_now if due_now > 1e-9 else None}
 
 
 def family_totals(projections: dict) -> pd.DataFrame:
@@ -1129,7 +1291,7 @@ def family_totals(projections: dict) -> pd.DataFrame:
         if pr["mc"] is None:
             o = client_outcome(pr["historical"], "Strategy")
             rows[name] = {"contributions": o["contributions"], "wealth_t1": o["wealth_t1"],
-                          "due": o["due"], "net": o["net"], "p_full": float(o["n_full"] == 3)}
+                          "due": o["due"], "net": o["net"], "p_full": float(o["n_full"] == plan.n_inst)}
         else:
             run, s = pr["mc"]["runs"]["Strategy"], pr["mc"]["summary"]["Strategy"]
             rows[name] = {"contributions": float(plan.contrib.sum()), "wealth_t1": float(np.median(run.v_inst[:, 0])),
@@ -1140,6 +1302,135 @@ def family_totals(projections: dict) -> pd.DataFrame:
         df.loc["Family total"] = df.sum()
         df.loc["Family total", "p_full"] = np.nan
     return df
+
+
+# ==== NOTEBOOK SECTION 6C: PLANNING TOOLS ====
+# 1. Cost of one academic year in Italy, as (euros, price month); cost_today() moves each figure to
+# the latest prices with the HICP. Tuition: MUR-USTAT, average fee per paying student in 2024/25
+# (state universities EUR 1,550; non-state, non-online EUR 8,537), plus about EUR 156 of regional
+# tax and stamp duty. Living: UDU-Federconsumatori survey (2023 prices), average yearly spending of
+# a student living at home (EUR 9,379) or away from home (EUR 17,498), less the average fee then
+# paid (EUR 1,463, MUR-USTAT 2021/22). Years to a degree: AlmaLaurea 2026 report, graduates of
+# three-year degrees in 2025 (only 60.1% graduated on time).
+UNI_TUITION = {"public": (1_706.0, "2025-01"), "private": (8_693.0, "2025-01")}
+UNI_LIVING = {"home": (7_916.0, "2023-06"), "away": (16_035.0, "2023-06")}
+AVG_YEARS_TO_DEGREE = 4.0
+UNI_TYPES = tuple(UNI_TUITION)
+
+# 2. Economic states of the historical months (Jan 2010 to Oct 2026). Recessions: euro-area
+# recessions dated by the CEPR-EABCN Euro Area Business Cycle Dating Committee, from the quarter
+# after the peak to the trough quarter. High inflation: euro-area HICP inflation over the past
+# 12 months of at least 4% (our threshold). Expansion: every other month.
+RECESSIONS = (("2011-10", "2013-03"), ("2020-01", "2020-06"))
+HIGH_INFLATION = 0.04
+STATES = ("expansion", "recession", "high inflation")
+STATE_WINDOW = 24   # months before the first instalment drawn from one state in a scenario
+
+# 3. Contribution optimizer: confidence levels offered (share of paths that pay every instalment).
+CONFIDENCE_LEVELS = (0.50, 0.80, 0.90, 0.95)
+
+
+def price_level(data: MarketData, date) -> float:
+    """HICP of the month of `date` (a month-end, or 'YYYY-MM')."""
+    return float(data.hicp.loc[month_end(date)])
+
+
+def cost_today(data: MarketData, amount: float, price_date, as_of=None) -> float:
+    """An amount in euros of price_date at the latest prices, i.e. the HICP published by as_of
+    (default the end of the data): x HICP(as_of - 1 month) / HICP(price_date)."""
+    as_of = data.dates[-1] if as_of is None else month_end(as_of)
+    return float(amount) * price_level(data, as_of - MONTH) / price_level(data, price_date)
+
+
+def annual_cost(data: MarketData, uni_type: str = "public", away: bool = False, as_of=None) -> dict:
+    """One academic year at today's prices: tuition for the type of university plus living costs."""
+    if uni_type not in UNI_TUITION:
+        raise ValueError(f"uni_type must be one of {UNI_TYPES}")
+    tuition = cost_today(data, *UNI_TUITION[uni_type], as_of=as_of)
+    living = cost_today(data, *UNI_LIVING["away" if away else "home"], as_of=as_of)
+    return {"tuition": tuition, "living": living, "total": tuition + living}
+
+
+def estimated_goal(data: MarketData, start_year: int, uni_type: str = "public", away: bool = False,
+                   years: int = YEARS_OF_STUDY, as_of=None) -> float:
+    """The goal in start-year euros (the engine's input): years x one year at today's prices,
+    taken back to the start year with the HICP. The engine then indexes each instalment to the
+    HICP, so each one equals a year at today's prices moved to its payment date with inflation."""
+    as_of = data.dates[-1] if as_of is None else month_end(as_of)
+    t0 = pd.Timestamp(year=int(start_year) - 1, month=12, day=31)
+    year_today = annual_cost(data, uni_type, away, as_of)["total"]
+    return int(years) * year_today * price_level(data, t0 - MONTH) / price_level(data, as_of - MONTH)
+
+
+def economic_states(data: MarketData) -> pd.Series:
+    """State of every month with returns (the bootstrap pool): 'recession' in CEPR recession
+    months, else 'high inflation' if HICP inflation over the past 12 months is at least 4%, else
+    'expansion'. (The first ten months lack 12 months of HICP history; inflation was low then.)"""
+    idx = data.monthly.index[1:]
+    yoy = (data.hicp / data.hicp.shift(12) - 1.0).reindex(idx).to_numpy()
+    lab = np.where(yoy >= HIGH_INFLATION, "high inflation", "expansion").astype(object)
+    for a, b in RECESSIONS:
+        lab[(idx >= month_end(a)) & (idx <= month_end(b))] = "recession"
+    return pd.Series(lab, index=idx, name="state")
+
+
+def state_table(data: MarketData) -> pd.DataFrame:
+    """Months, average annualised returns and inflation in each economic state."""
+    st_ = economic_states(data)
+    m = data.monthly.iloc[1:]
+    rows = {}
+    for s in STATES:
+        x = m[st_.to_numpy() == s]
+        rows[s] = {"months": len(x), **{f"{a}_ann": float((1.0 + x[f"r_{a}"]).prod() ** (12.0 / len(x)) - 1.0)
+                                         for a in ASSETS},
+                   "infl_ann": float((1.0 + x["infl"]).prod() ** (12.0 / len(x)) - 1.0)}
+    return pd.DataFrame(rows).T
+
+
+def contribution_for(cstar, confidence: float) -> float:
+    """Contribution per date that pays every instalment on a share `confidence` of the paths:
+    the matching percentile of the contributions needed (c*) across paths."""
+    return float(np.percentile(np.asarray(cstar, float), 100.0 * confidence))
+
+
+def success_curve(cstar, contributions) -> np.ndarray:
+    """Probability of paying every instalment at each contribution level: the share of paths
+    whose c* is at most that level (exact, since a path pays everything exactly when c >= c*)."""
+    cs = np.sort(np.asarray(cstar, float))
+    return np.searchsorted(cs, np.asarray(contributions, float), side="right") / len(cs)
+
+
+def pause_contributions(plan: Plan, start, months: int) -> Plan:
+    """What-if: no contributions for `months` months from the month of `start` (inclusive)."""
+    m0 = _mnum(month_end(start))
+    mn = np.array([_mnum(d) for d in plan.dates])
+    mask = plan.contrib_mask & ~((mn >= m0) & (mn < m0 + int(months)))
+    return dataclasses.replace(plan, contrib_mask=mask)
+
+
+def extra_year(plan: Plan) -> Plan:
+    """What-if: one more year of study, i.e. one more instalment of the same real size."""
+    n = plan.n_inst
+    return make_plan(plan.t0, plan.t(1), goal=plan.goal * (n + 1) / n, contribution=plan.contribution,
+                     frequency=plan.frequency, profile=plan.profile, n_inst=n + 1)
+
+
+def what_if(data: MarketData, plan: Plan, as_of=None, n_paths: int = MC_PATHS, seed: int = MC_SEED,
+            rule: str = "annual", lock_fr: float = LOCK_FR, crash=None, pause=None, premium: float = 0.0,
+            add_year: bool = False, state: str | None = None, state_window: int | None = STATE_WINDOW) -> dict:
+    """Monte Carlo of a plan under what-if changes, on the same random draws as the base case, so
+    the difference from the base case is the effect of the change and not sampling noise.
+      crash = (date, fall): equity falls by `fall` that month on every path (on top of the draw);
+      pause = (date, months): no contributions for that many months from that date;
+      premium: university costs grow this much faster than the HICP each year after as_of;
+      add_year: one more year of study (one more instalment of the same real size);
+      state: the last state_window months before university come from that economic state."""
+    if add_year:
+        plan = extra_year(plan)
+    if pause is not None:
+        plan = pause_contributions(plan, *pause)
+    return monte_carlo(data, plan, as_of=as_of, n_paths=n_paths, seed=seed, rule=rule, lock_fr=lock_fr,
+                       premium=premium, state=state, state_window=state_window if state else None, crash=crash)
 
 
 # ==== NOTEBOOK SECTION 6B: TESTS ====
@@ -1159,7 +1450,9 @@ def _perturbed(data: MarketData, cutoff, seed: int = 1) -> MarketData:
 
 
 def run_all_tests(data: MarketData, verbose: bool = True) -> list:
-    """Every Part 9 test, plus three consistency checks. Raises AssertionError if any fails."""
+    """Every Part 9 test, three consistency checks and five checks of the planning tools (years
+    of study, dynamic option, optimizer, economic states, funding ratio and what-ifs). Raises
+    AssertionError if any fails."""
     results = []
 
     def check(name, ok, detail=""):
@@ -1296,6 +1589,101 @@ def run_all_tests(data: MarketData, verbose: bool = True) -> list:
     bt2 = backtest_child(data, big, FLAGSHIP_START)
     check("TWR unchanged when contributions and goal are doubled",
           np.allclose(bt2.runs["Strategy"].twr[0], bts[0].runs["Strategy"].twr[0], atol=1e-12, equal_nan=True))
+
+    # 13. years of study: N instalments in September of U, ..., U+N-1, each goal/N x HICP ratio,
+    #     and c* still funds them all exactly
+    ok = True
+    for n in (1, 4, 5):
+        c4 = dataclasses.replace(kids[0], years=n, goal=10_000.0 * n)
+        bt4 = backtest_child(data, c4, FLAGSHIP_START)
+        p4 = bt4.plan
+        ok &= [p4.t(j) for j in range(1, n + 1)] == [month_end(f"{2022 + j}-09-01") for j in range(n)]
+        base = data.hicp.loc[p4.t0 - MONTH]
+        ok &= np.allclose(bt4.runs["Strategy"].inst_due[0],
+                          [p4.goal / n * data.hicp.loc[p4.t(j) - MONTH] / base for j in range(1, n + 1)], atol=1e-9)
+        m4 = data.monthly.reindex(p4.dates)
+        R4, due4 = m4[RET_COLS].to_numpy()[1:], instalments_due(p4, bt4.hicp_lag)
+        c4s = float(contribution_needed(p4, R4, due4)[0])
+        r4 = simulate(dataclasses.replace(p4, contribution=c4s), R4, due4)
+        ok &= bool(r4.n_full[0] == n) and abs(r4.surplus[0]) < 1e-6
+    check("years of study: N instalments on the right dates, and c* funds all N exactly (N = 1, 4, 5)", ok)
+
+    # 14. dynamic glide path: never more equity than the static path, locks only in January before
+    #     university when the funding ratio reaches the level, identical to static if it never does
+    ok, n_lock = True, 0
+    for c, bt in zip(kids, bts):
+        req = required_capital(bt.plan, bt.hicp_lag)
+        for lf in (0.9, 1.0, LOCK_FR):
+            dyn = backtest_child(data, c, FLAGSHIP_START, rule="dynamic", lock_fr=lf).runs["Strategy"]
+            ok &= bool(np.all(dyn.targets[:, 0] <= bt.plan.targets[:, 0] + 1e-12))
+            la = int(dyn.locked_at[0])
+            for e in dyn.log:
+                k = int(bt.plan.dates.get_loc(e["date"]))
+                ok &= abs(e["funding_ratio"] - (dyn.V[0, k - 1] + dyn.gains[0, k]) / req[k]) < 1e-9
+                ok &= e["locked"] == (k == la)
+                if la < 0 or k < la:
+                    ok &= e["tau_m"] <= 0 or e["funding_ratio"] < lf
+            if la >= 0:
+                n_lock += 1
+                e = next(x for x in dyn.log if x["locked"])
+                ok &= e["date"].month == REBALANCE_MONTH and e["tau_m"] > 0 and e["funding_ratio"] >= lf
+                ok &= np.allclose(dyn.targets[la:], glide_weights(0.0, bt.plan.profile))
+                ok &= np.array_equal(dyn.V[0, :la], bt.runs["Strategy"].V[0, :la])
+        never = backtest_child(data, c, FLAGSHIP_START, rule="dynamic", lock_fr=np.inf).runs["Strategy"]
+        ok &= np.array_equal(never.V, bt.runs["Strategy"].V) and int(never.locked_at[0]) == -1
+    check("dynamic option: never more equity than the glide path, locks only in January at the level",
+          ok and n_lock > 0, f"{n_lock} lock-ins checked")
+
+    # 15. optimizer: on every path, paying c pays all instalments exactly when c >= c*
+    plan = make_plan(data.dates[-1], "2038-09-30", goal=30_000.0, contribution=200.0)
+    mc = monte_carlo(data, plan, n_paths=300)
+    cs = mc["cstar"]["Strategy"]
+    c80 = contribution_for(cs, 0.8)
+    paths = mc["paths"]
+    run80 = simulate(dataclasses.replace(plan, contribution=c80), paths.R, mc["due"])
+    ok = np.array_equal(run80.fully_funded, cs <= c80) and abs(success_curve(cs, [c80])[0] - run80.fully_funded.mean()) < 1e-12
+    hi = simulate(dataclasses.replace(plan, contribution=float(cs.max()) * (1 + 1e-9)), paths.R, mc["due"])
+    ok &= bool(hi.fully_funded.all()) and run80.fully_funded.mean() >= 0.8
+    check("optimizer: paying c funds every instalment on exactly the paths with c* <= c", ok,
+          f"c(80%) = EUR {c80:.2f}, success {run80.fully_funded.mean():.1%}")
+
+    # 16. economic states: each month has one state; a state scenario draws its window months only
+    #     from that state's months and leaves every other month as in the plain bootstrap
+    states = economic_states(data)
+    ok = set(states.unique()) <= set(STATES) and len(states) == len(data.monthly) - 1
+    ok &= int((states == "recession").sum()) == sum(_mnum(month_end(b)) - _mnum(month_end(a)) + 1 for a, b in RECESSIONS)
+    base_p = scenario_paths(data, plan, n_paths=100)
+    pool = data.monthly.iloc[1:][RET_COLS].to_numpy()
+    for s in STATES:
+        sp = scenario_paths(data, plan, n_paths=100, state=s, state_window=STATE_WINDOW)
+        win = (plan.tau_m[1:] >= 0) & (plan.tau_m[1:] < STATE_WINDOW)
+        members = pool[states.to_numpy() == s]
+        rows = sp.R[:, win].reshape(-1, 3)
+        ok &= bool(np.all((np.abs(rows[:, None, :] - members[None]).max(2) < 1e-15).any(1)))
+        ok &= np.array_equal(sp.R[:, ~win], base_p.R[:, ~win])
+    check("economic states: window months drawn only from the state, other months unchanged", ok,
+          ", ".join(f"{s} {int((states == s).sum())} months" for s in STATES))
+
+    # 17. funding ratio and required capital; what-ifs change only what they should
+    bt = bts[0]
+    req = required_capital(bt.plan, bt.hicp_lag)
+    i = bt.plan.inst_idx
+    hl = bt.hicp_lag
+    ok = np.allclose(req[i - 1], bt.plan.goal / 3 * (3 - np.arange(3)) * hl[i - 1] / hl[0]) and req[-1] == 0.0
+    ok &= np.allclose(req[i] + instalments_due(bt.plan, hl)[i], bt.plan.goal / 3 * (3 - np.arange(3)) * hl[i] / hl[0])
+    pl3 = make_plan(data.dates[-1], "2036-09-30")
+    p3 = scenario_paths(data, pl3, n_paths=50)
+    p4 = scenario_paths(data, extra_year(pl3), n_paths=50)
+    ok &= np.array_equal(p3.R, p4.R[:, :pl3.T])
+    base_mc = monte_carlo(data, pl3, n_paths=50)
+    prem = what_if(data, pl3, n_paths=50, premium=0.0)
+    ok &= np.array_equal(base_mc["runs"]["Strategy"].V, prem["runs"]["Strategy"].V)
+    prem = what_if(data, pl3, n_paths=50, premium=0.02)
+    i3 = pl3.inst_idx
+    ok &= bool(np.all(prem["due"][:, i3] > base_mc["due"][:, i3]))
+    paused = what_if(data, pl3, n_paths=50, pause=("2028-01-31", 12))
+    ok &= float(paused["plan"].contrib.sum()) == float(pl3.contrib.sum()) - 12 * pl3.contribution
+    check("required capital falls by each instalment paid; what-ifs share the base draws", ok)
 
     failed = [r[0] for r in results if not r[1]]
     assert not failed, f"failed tests: {failed}"

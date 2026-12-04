@@ -43,9 +43,9 @@ Streamlit installs the packages from `requirements.txt` (a few minutes; the log 
 
 ## 5. Check that it works
 
-With the default inputs (start year 2010, two children aged 6 and 4, Balanced, EUR 200 a month, goal EUR 30,000):
+With the default inputs (start year 2010, two children aged 6 and 4, Balanced, goal EUR 30,000, *Find my contribution* at 80%):
 
-- the **Child 1** tab shows "Goal reached", EUR 43,078 at the first instalment and a contribution needed of EUR 178 a month; its statistics show a compound return of 6.4% a year, volatility 5.9% and a Sharpe ratio of 1.02;
+- the **Child 1** tab shows a contribution needed of EUR 200 a month, EUR 43,078 at the first instalment and "Goal reached"; its statistics show a compound return of 6.4% a year, volatility 5.9% and a Sharpe ratio of 1.02;
 - the **Reproducibility check** at the bottom of the page shows a green tick: "Identical to the notebook".
 
 If a grey banner says **"Using the saved data snapshot"**, the live download did not work on the server (Yahoo Finance sometimes blocks cloud servers). This is expected behaviour: the app then uses the copy of the same data in `data/`, and the numbers do not change.
